@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地模型調校筆記</title>
+<meta name="description" content="一台桌上型 AI 主機，從 27B 換成 3 位元量化小模型，準度與速度都往上走的過程與學到的事。">
+<style>
+:root{
+  --bg:#faf8f4; --card:#ffffff; --ink:#22201c; --muted:#6b665d; --line:#e6e1d7;
+  --accent:#3d6b8f; --good:#2f7d4f; --warn:#a4602a; --chip:#eef3f7;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#15171a; --card:#1d2024; --ink:#e9e6df; --muted:#a39e94; --line:#30343a;
+    --accent:#8fb6d6; --good:#7cc59a; --warn:#e0a46e; --chip:#25303a;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#15171a; --card:#1d2024; --ink:#e9e6df; --muted:#a39e94; --line:#30343a;
+  --accent:#8fb6d6; --good:#7cc59a; --warn:#e0a46e; --chip:#25303a;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:17px/1.75 -apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif}
+main{max-width:720px;margin:0 auto;padding:32px 16px 64px}
+h1{font-size:1.7rem;line-height:1.35;margin:0 0 8px}
+h2{font-size:1.3rem;margin:48px 0 12px;padding-top:8px;border-top:1px solid var(--line)}
+h3{font-size:1.05rem;margin:24px 0 6px}
+p{margin:10px 0}
+.lede{color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:14px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:18px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.stat b{display:block;font-size:1.5rem;color:var(--accent);line-height:1.3}
+.stat span{font-size:.88rem;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:.95rem;margin:10px 0}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:600}
+.tbl{overflow-x:auto}
+.good{color:var(--good);font-weight:600}
+.warn{color:var(--warn);font-weight:600}
+ul,ol{padding-left:1.3em}
+li{margin:6px 0}
+.note{font-size:.9rem;color:var(--muted)}
+footer{margin-top:56px;font-size:.85rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+
+<h1>把 AI 模型養在自己桌上：<br>一次換模型的調校筆記</h1>
+<p class="lede">我們在一台桌上型 AI 主機上，自己跑一顆開源語言模型，給公司內部的網站和工具用。2026 年 11 月底，我們把它從一顆「270 億參數、4 位元」的模型，換成一顆「更新、壓得更小」的模型。結果準度略升、單人速度快了約三倍。這頁整理換模型的原因、怎麼設定，以及一路踩到的坑。</p>
+
+<div class="stats">
+  <div class="stat"><b>72 → 76</b><span>同一份 80 題內部考卷的得分</span></div>
+  <div class="stat"><b>約 10 → 32.9</b><span>單人使用時每秒產生的字詞單位（tok/s）</span></div>
+  <div class="stat"><b>約 2.5 分鐘</b><span>冷開機到能回答（舊模型約 7 分鐘）</span></div>
+</div>
+<p class="note">「tok/s」＝每秒吐出幾個字詞單位，中文大約一個單位一兩個字。數字都是我們自己這台機器、自己的考卷量的，換機器或換題目會不一樣。</p>
+
+<h2>① 用哪一顆、為什麼選它</h2>
+
+<h3>機器</h3>
+<p>NVIDIA DGX Spark，一台桌上型 AI 主機。它的特色是 CPU 和顯示卡<strong>共用同一池約 128GB 記憶體</strong>——好處是能放下大模型，壞處是模型吃多少、其他程式就少多少，記憶體永遠是第一個瓶頸。</p>
+
+<h3>舊的：Qwen3.8-27B（NVFP4 量化，vLLM 執行）</h3>
+<p>270 億參數，壓成 4 位元。穩、中文好、跑了兩個多月，但單人使用每秒只吐約 10 個單位，回答長一點就要等十幾秒。</p>
+
+<h3>新的：Qwen3.8-Flash-Next（IQ3_XXS 量化，llama.cpp 執行）</h3>
+<p>這顆是新一代的「快速版」架構，我們用的是研究團隊 ISTA-DASLab 公開的 3 位元量化版本（GGUF 格式）。</p>
+<div class="card">
+<p><strong>「量化」是什麼？</strong>模型裡每個數字原本用 16 位元存。量化就像把高解析照片存成壓縮檔：存得更小、讀得更快，但壓太狠會糊。IQ3_XXS 大約是每個數字只用 3 位元出頭，屬於「壓得很兇」那一級。</p>
+<p>直覺上壓越兇越笨，但這次我們拿同一份考卷考了幾個候選，這顆 3 位元的反而<strong>考最高</strong>。我們的理解是它用了比較聰明的壓縮方法，盡量保住「重要的數字」。教訓：<strong>位元數不是準度的唯一指標，一定要自己考</strong>。</p>
+</div>
+
+<div class="tbl"><table>
+<tr><th>候選</th><th>80 題得分</th><th>單人速度</th></tr>
+<tr><td>舊 27B（4 位元）</td><td>72</td><td>約 10 tok/s</td></tr>
+<tr><td>新模型 IQ3_XXS</td><td class="good">76</td><td class="good">32.9 tok/s</td></tr>
+<tr><td>新模型 另一種 3 位元</td><td>73*</td><td>30.2 tok/s</td></tr>
+<tr><td>新模型 2 位元</td><td>67*</td><td>30.2 tok/s</td></tr>
+</table></div>
+<p class="note">每題只考一次、溫度設 0（讓答案盡量固定）。4 分的差距（5%）有可能是運氣，所以我們把它當「至少沒變笨」而不是「一定變聰明」。* 是舊版考卷的分數，只能參考。</p>
+
+<h2>② Harness 怎麼設</h2>
+<p>Harness 直譯是「馬具」——模型是馬，harness 是套在牠身上、讓牠照我們要的方向跑的那一整套：提示語怎麼寫、輸出怎麼接、出錯怎麼兜。<strong>同一顆模型，harness 不同，表現可以差很多。</strong></p>
+
+<h3>1. 關掉「思考模式」</h3>
+<p>這系列模型有個「先在心裡想很久再回答」的模式。我們在舊模型上實測，它在複雜任務會<strong>一直繞圈、把額度想光卻一個字都沒交</strong>。把思考關掉、同時加了加速設定後，同一批任務總時間從 4,340 秒降到 721 秒，分數還略高。（那次是三個設定一起改，不能把 6 倍全算在關思考頭上。）</p>
+<p>所以在伺服器層直接預設關閉，不靠每個程式記得關。新模型沿用同樣設定。</p>
+
+<h3>2. 先推理、再輸出，最後一行給 JSON</h3>
+<p>關掉內建思考後，我們改用「明著寫」的方式：要求模型<strong>先寫一段推演，最後一行才給標準格式（JSON）的答案</strong>。程式只撈最後一個能讀懂的 JSON 物件，前面的推演全部丟掉。</p>
+<ul>
+<li>為什麼有用：讓模型「把算式寫在草稿紙上」，比要它心算直接報答案準。</li>
+<li>小細節：要求推演裡<strong>不要用大括號</strong>，免得程式把推演誤認成答案。</li>
+<li>撈不到 JSON 就當失敗處理，不假裝成功。</li>
+</ul>
+<p>在我們自己出的 90 題網站情境卷上（舊模型量的），套用後答對從 <strong>83 題變 87 題</strong>；代價是平均回應從 2.6 秒拉長到 11.4 秒，而且有 1 題暴衝到 80 秒還答錯。準度和速度是交換來的，不是白拿。</p>
+
+<h3>3. 推理藏起來</h3>
+<p>聊天這類「直接給人看的文字」也套了先推理，但推演<strong>在送到使用者眼前之前就切掉</strong>：不進畫面、不進記錄、也不佔回答的字數額度。使用者只看到答案。</p>
+
+<h3>4. 簡轉繁後處理</h3>
+<p>新模型大約<strong>每 7 題就有 1 題混進簡體字</strong>（舊模型少很多）。在提示語裡要求「用臺灣繁體」擋得住用詞立場，擋不住字形。所以在模型回答之後、送給使用者之前，加一道自動轉換。這道轉換踩了不少坑，見下一節。</p>
+
+<h3>5. 併發與長度上限</h3>
+<ul>
+<li><strong>同時 8 人</strong>：伺服器開 8 個座位，共用一個記憶池；超過 8 人自動排隊，不會報錯。</li>
+<li><strong>單次對話最長 65,536 個單位</strong>（舊模型是 131,072）。白話算法：每多記一個單位，大約要多 96KB 的「短期記憶」；開到 131,072 要吃 12GB，加上 8 人同時用，整機記憶體會跌破安全線。所以我們<strong>主動砍半</strong>，換穩定。</li>
+<li><strong>提示快取限在 2GB</strong>：預設會吃 8GB，曾經把整機可用記憶體從 41GB 吃到 26GB。</li>
+</ul>
+
+<h2>③ 調校學到什麼</h2>
+
+<h3>準度和速度：一起往上，但要看清楚是哪種快</h3>
+<ul>
+<li>80 題考卷：<span class="good">72 → 76</span>。</li>
+<li>單人速度：<span class="good">約 10 → 32.9 tok/s</span>；冷開機 7 分鐘 → 2.5 分鐘。</li>
+<li><span class="warn">但 8 人同時用時，長回答反而沒有比較快</span>（中位數約 27.5 秒，舊模型約 24.6 秒），實際上線量到每秒約 22～27 個單位。新模型「讀題」那一段比舊的慢，人一多就抵銷了。<strong>單人快 ≠ 多人快</strong>，兩種都要量。</li>
+</ul>
+
+<h3>MTP：快到 60.8，但我們沒用</h3>
+<p>MTP（多字預測）是讓模型「一次猜好幾個字、再一起驗算」的加速技巧。開了之後單人速度從 32.9 衝到 <strong>60.8 tok/s</strong>（快約 85%）。</p>
+<p>但同一份考卷從 76 掉到 <strong>74</strong>。更意外的是：理論上 MTP 不該改變答案，實際上溫度設 0 時，80 題裡只有 57 題跟不開時一字不差。我們推測是一次驗算多個字時數值有微小差異，碰上兩個字分數很接近就選了另一個（未逐題證實）。加上它要用一個上游還沒正式合併的修正版程式，<strong>決定不上線</strong>。</p>
+<div class="card"><strong>學到的：</strong>加速技巧號稱「不影響結果」時，還是要用同一份考卷重考一次。</div>
+
+<h3>簡轉繁後處理：每修一個坑，又冒出一個</h3>
+<ol>
+<li><strong>第一版直接整句套現成的「簡→臺灣」轉換</strong>：會把本來就正確的繁體改壞，例如「不分區立委」被改成「不分割槽立委」、「鄰里」變「鄰裡」。<br>→ 改成<strong>只轉「含簡體專用字」的句子</strong>，乾淨的繁體一字不碰。</li>
+<li><strong>臺灣用語換詞</strong>：只收一張「只有大陸才這樣寫」的小詞表（外賣→外送、軟件→軟體、信息→資訊）。「質量、登錄、程序」這種臺灣也用的詞刻意不收；「默認」只在簡體句裡才轉，因為臺灣「他默認了」是默許的意思。「博客來」這種專有名詞要加保護，不然會被轉成「部落格來」。</li>
+<li><strong>「吃」變「喫」、「秘書」變「祕書」</strong>：簡體句轉繁體時用的是「通用繁體」標準，它跟臺灣教育部標準有 62 個字不一樣（為→爲、這裡→這裏、啟→啓……）。看起來都是繁體，但臺灣人讀起來就是怪。<br>→ 改用臺灣標準字形。</li>
+<li><strong>測試要用真實全量樣本</strong>：「乾淨繁體轉完要逐字不變」這條，用手挑的幾個例子測不出問題；拿 200 多筆真實模型回答去跑，才抓到「峰→峯、群→羣、游→遊」這種兩岸通用字被誤判成簡體。</li>
+</ol>
+
+<h3>讓模型自己抓簡體字？只抓到 26%</h3>
+<p>我們試過讓本地模型掃網站文字、找出簡體或大陸用語。對 38 行真的有簡體字的內容，它<strong>只抓到 10 行（約 26%）</strong>，常常回「這是程式碼，不算」。好消息是它沒有亂報（127 行沒問題的，0 誤判）。</p>
+<div class="card"><strong>學到的：</strong>這種「逐字比對」的工作，字表規則才是主力，模型只能當第二意見。而且模型說「沒找到」，不代表真的乾淨。</div>
+
+<h2>④ 給想自己跑本地模型的你</h2>
+<ol>
+<li><strong>先出一份自己的考卷，再談換模型。</strong>題目從你真實的使用情境來，固定下來每次都用同一份；別人的排行榜只能參考。</li>
+<li><strong>量準度也量速度，而且單人、多人都要量。</strong>單人快不代表多人用時快。</li>
+<li><strong>壓縮等級不是越高越好、也不是越低越笨。</strong>同樣 3 位元，壓法不同差很多，自己考。</li>
+<li><strong>記憶體留安全邊際。</strong>寧可把單次對話長度砍半，也別讓機器在尖峰時被擠爆。</li>
+<li><strong>Harness 比換模型便宜。</strong>「先推理、最後一行給格式化答案、推演不給人看」這招，常常比換一顆更大的模型有效——但會變慢，要算好時間預算。</li>
+<li><strong>模型的「思考模式」先關掉測一次。</strong>有些模型會想到天荒地老。</li>
+<li><strong>加速技巧也要重考。</strong>號稱不影響結果的，實際可能會。</li>
+<li><strong>後處理要用真實全量樣本測，而且要測「乾淨的輸入不能被改壞」。</strong>修 A 壞 B 是常態。</li>
+<li><strong>機械能做的檢查，別交給模型。</strong>模型擅長判斷，不擅長一字一字比對。</li>
+<li><strong>留一鍵退回的路。</strong>我們第一次換上新模型，約 25 分鐘後發現簡體字問題，一鍵約 7 分鐘就退回舊的；補好後處理才再換上去。</li>
+</ol>
+
+<footer>
+<p>整理於 2026 年 11 月 30 日。所有數字來自我們自己機器上的實測，每題通常只跑一次，小差距請當作誤差範圍看。考卷題目與評分方式不公開。</p>
+</footer>
+
+</main>
+</body>
+</html>
