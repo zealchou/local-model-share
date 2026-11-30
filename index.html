@@ -70,6 +70,7 @@ footer{margin-top:56px;font-size:.85rem;color:var(--muted)}
 
 <h3>新的：Qwen3.8-Flash-Next（IQ3_XXS 量化，llama.cpp 執行）</h3>
 <p>這顆是新一代的「快速版」架構，我們用的是研究團隊 ISTA-DASLab 公開的 3 位元量化版本（GGUF 格式）。</p>
+<p><strong>下載來源</strong>：Hugging Face 上的 <a href="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF">ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF</a>，取其中 <code>IQ3_XXS</code> 資料夾的兩段 GGUF 檔（合計約 76GB），用 <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> 執行。</p>
 <div class="card">
 <p><strong>為什麼更大的模型反而更快？</strong>它是「專家混合」（MoE）架構：裡面有 512 個「專家」小模型，每產生一個字只叫其中 10 個出來做事。就像一間有 512 位顧問的事務所，每個問題只派 10 位處理——整間事務所很大（檔案約 76GB，是舊模型 22GB 的三倍多），但每次實際動腦的人很少，所以回得快。舊的 27B 是「每個字都要全員到齊」的傳統架構。</p>
 </div>
